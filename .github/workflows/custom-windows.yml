@@ -178,6 +178,102 @@ jobs:
         run: |
           %REPO_DIR%\Telegram\build\prepare\win.bat silent
 
+      # prepare.py decides whether a stage is built from two facts and nothing
+      # else: the directory Libraries/win64/<stage> exists and
+      # cache_keys/<stage> matches the current key (checkCacheKey). It never
+      # looks at what the stage produced. So a restored cache entry that lost a
+      # single .lib is invisible to it -- the stage is skipped in milliseconds
+      # and the build dies four minutes later in the first link that needs the
+      # file:
+      #
+      #   LINK : fatal error LNK1181: cannot open input file
+      #   '...\Libraries\win64\tg_angle\out\Release\tg_angle.lib'
+      #   [codegen_lang.vcxproj, codegen_style.vcxproj, codegen_emoji.vcxproj]
+      #
+      # That is the failure of runs 16 and 18: run 15 built the tree cold (cache
+      # miss, 1s restore) and linked fine; runs 16 and 18 restored a cached tree
+      # in which the tg_angle stage was still marked as built while the ANGLE
+      # import library was gone, so prepare never touched it (run 16 spent 2s in
+      # the Libraries step and went straight to the link).
+      # codegen_lang/style/emoji link desktop-app::external_qt, which drags in
+      # tg_angle.lib, so they are the first victims -- long before the app link.
+      #
+      # So: check the artifacts, not the keys. A missing one rebuilds just its
+      # own stage (an explicit stage name forces it, see runStages), and if that
+      # does not bring the file back, fail here instead of two hours later, with
+      # the tree contents in the log.
+      - name: Check the libraries the link needs.
+        id: libs
+        shell: bash
+        run: |
+          set -uo pipefail
+          LIBS=Libraries/win64
+
+          # <path under Libraries/win64> <prepare.py stage that produces it>.
+          # The paths are the exact strings cmake/external/*/CMakeLists.txt
+          # hands to the linker; if one of them is gone, the link fails.
+          cat > libs.txt <<'EOF'
+          tg_angle/out/Release/tg_angle.lib     tg_angle
+          zlib/Release/libzs.lib                zlib
+          openssl3/out/libssl.lib               openssl3
+          openssl3/out/libcrypto.lib            openssl3
+          ffmpeg/libavcodec/avcodec.lib         ffmpeg
+          ffmpeg/libavfilter/avfilter.lib       ffmpeg
+          ffmpeg/libavformat/avformat.lib       ffmpeg
+          ffmpeg/libavutil/avutil.lib           ffmpeg
+          ffmpeg/libswresample/swresample.lib   ffmpeg
+          ffmpeg/libswscale/swscale.lib         ffmpeg
+          EOF
+
+          list_missing() {
+            while read -r rel stage; do
+              [ -n "${rel:-}" ] || continue
+              [ -f "$LIBS/$rel" ] || printf '%s %s\n' "$rel" "$stage"
+            done < libs.txt
+          }
+
+          echo "Release libraries:"
+          list_missing > missing.txt
+          if [ ! -s missing.txt ]; then
+            echo "  all present"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          sed 's/^/  MISSING /' missing.txt
+
+          # One rebuild per affected stage. 'prepare.py <stage>' rebuilds that
+          # stage unconditionally, wiping its directory first.
+          for stage in $(awk '{print $2}' missing.txt | sort -u); do
+            echo "::warning::stage '$stage' is marked as built but its artifacts are missing, rebuilding it"
+            python "$REPO_DIR/Telegram/build/prepare/prepare.py" "$stage" || true
+          done
+
+          echo "After rebuilding the affected stages:"
+          list_missing > missing.txt
+          if [ ! -s missing.txt ]; then
+            echo "  all present"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          sed 's/^/  STILL MISSING /' missing.txt
+
+          echo "--- $LIBS/tg_angle ---"
+          ls -la "$LIBS/tg_angle" 2>/dev/null || echo "  (no such directory)"
+          echo "--- $LIBS/tg_angle/out ---"
+          ls -laR "$LIBS/tg_angle/out" 2>/dev/null | head -60 || echo "  (no such directory)"
+          echo "--- $LIBS/cache_keys ---"
+          ls -la "$LIBS/cache_keys" 2>/dev/null | head -40 || true
+
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+
+          # tg_angle is the one that kills the build immediately: Qt6::Gui
+          # references it, and the codegen tools are linked before anything else.
+          if grep -q '^tg_angle/' missing.txt; then
+            echo "::error::tg_angle.lib is still missing after rebuilding the tg_angle stage; every target that links Qt would fail with LNK1181."
+            exit 1
+          fi
+          echo "::warning::the link will fail on the libraries listed above."
+
       # Save the libraries immediately: a later build failure would otherwise
       # throw away hours of work, because cache post-steps are skipped when
       # the job fails. 'always()' also keeps a half-finished tree, and
@@ -207,8 +303,12 @@ jobs:
           done
           find Libraries -type f \( -name '*.pdb' -o -name '*.ilk' \) -delete 2>/dev/null || true
 
+      # Only a tree that passed the check above may be written back. The next
+      # run restores it and prepare.py trusts the stage keys, so saving a tree
+      # that lost a .lib would hand the same LNK1181 to every following run --
+      # which is exactly how runs 16 and 18 inherited run 15's broken entry.
       - name: Save Libraries cache.
-        if: always()
+        if: always() && steps.libs.outputs.ok == 'true'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
