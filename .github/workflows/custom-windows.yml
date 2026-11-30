@@ -54,6 +54,7 @@ jobs:
       # always on push builds), mirrors telegram_options.cmake.
       DC_IP_DEFAULT: "177.202.67.63"
       DC_PORT_DEFAULT: "20443"
+      SKIP_DUMPSYMS: "1"
 
     defaults:
       run:
