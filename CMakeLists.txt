@@ -64,4 +64,9 @@ set(desktop_app_skip_libs
 )
 
 add_subdirectory(cmake)
+
+if (WIN32 AND QT_VERSION VERSION_GREATER_EQUAL "6.12.0")
+    target_link_libraries(external_qt INTERFACE Mscms)
+endif()
+
 add_subdirectory(Telegram)
