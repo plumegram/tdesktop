@@ -1998,6 +1998,7 @@ win:
     SET "CARGO_HOME=%THIRDPARTY_DIR%\\rust\\cargo"
     SET RUSTUP_TOOLCHAIN=""" + rustToolchain + """
     SET "PATH=%CARGO_HOME%\\bin;%PATH%"
+    rustup component add rust-src --toolchain %RUSTUP_TOOLCHAIN%-x86_64-pc-windows-msvc
 win32:
     SET "RUST_TARGET=i686-win7-windows-msvc"
     SET "RUST_BUILD_STD=-Z build-std=std,panic_abort"
