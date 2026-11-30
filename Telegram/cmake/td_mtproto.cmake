@@ -54,6 +54,7 @@ PRIVATE
 
 target_include_directories(td_mtproto
 PUBLIC
+    ${CMAKE_BINARY_DIR}
     ${src_loc}
 )
 
