@@ -7,9 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "iv/editor/iv_editor_widget.h"
 
+#include "base/qt/qt_common_adapters.h"
 #include "base/event_filter.h"
 #include "base/qthelp_url.h"
-#include "base/qt/qt_common_adapters.h"
 #include "base/random.h"
 #include "base/weak_qptr.h"
 #include "chat_helpers/emoji_suggestions_widget.h"
@@ -52,32 +52,33 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "platform/platform_file_utilities.h"
 #include "spellcheck/spellcheck_highlight_syntax.h"
 #include "storage/storage_media_prepare.h"
+#include "styles/palette.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/chat/attach/attach_prepare.h"
 #include "ui/chat/chat_style.h"
 #include "ui/chat/chat_theme.h"
-#include "ui/click_handler.h"
-#include "ui/delayed_activation.h"
 #include "ui/image/image.h"
 #include "ui/image/image_location.h"
 #include "ui/layers/generic_box.h"
-#include "ui/painter.h"
+#include "ui/text/text_custom_emoji.h"
 #include "ui/text/text_entity.h"
 #include "ui/text/text_html_tags.h"
 #include "ui/text/text_utilities.h"
-#include "ui/ui_utility.h"
-#include "ui/widgets/elastic_scroll.h"
-#include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
-#include "ui/widgets/labels.h"
 #include "ui/widgets/menu/menu_action.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "ui/widgets/menu/menu_separator.h"
+#include "ui/widgets/checkbox.h"
+#include "ui/widgets/elastic_scroll.h"
+#include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/scroll_area.h"
+#include "ui/click_handler.h"
+#include "ui/delayed_activation.h"
+#include "ui/painter.h"
+#include "ui/ui_utility.h"
 
-#include "styles/palette.h"
 #include "styles/style_boxes.h"
 #include "styles/style_chat.h"
 #include "styles/style_chat_helpers.h"
@@ -148,7 +149,7 @@ namespace {
 
 constexpr auto kRetainedLeafFieldLimit = 50;
 constexpr auto kTooltipDelay = 1000;
-thread_local Widget *PreservingExternalFieldRestore = nullptr;
+thread_local auto PreservingExternalFieldRestore = (Widget*)nullptr;
 using ToolbarFormatAction = Widget::ToolbarFormatAction;
 using ToolbarLinkMode = Widget::ToolbarLinkMode;
 using TextFormattingAction = State::TextFormattingAction;
@@ -265,6 +266,38 @@ struct SplitCommittedFieldOffset {
 		};
 	}
 	return std::nullopt;
+}
+
+[[nodiscard]] auto CaptureCommittedFieldSelection(
+		const Ui::InputField &field,
+		const State &state,
+		const Widget &widget,
+		int (Widget::*richOffset)(const TextWithEntities &, int) const)
+-> std::optional<CommittedFieldSelectionCapture> {
+	if (field.isHidden()
+		|| (state.activeFieldMode() != State::FieldMode::Rich)) {
+		return std::optional<CommittedFieldSelectionCapture>();
+	}
+	const auto leaf = state.activeLeafPath();
+	if (!leaf) {
+		return std::optional<CommittedFieldSelectionCapture>();
+	}
+	const auto text = ConvertEditorTagsToRichText(
+		field.getTextWithAppliedMarkdown());
+	const auto cursor = field.textCursor();
+	const auto length = int(text.text.size());
+	return std::make_optional(CommittedFieldSelectionCapture{
+		.leaf = *leaf,
+		.text = text,
+		.anchorOffset = std::clamp(
+			(widget.*richOffset)(text, cursor.anchor()),
+			0,
+			length),
+		.cursorOffset = std::clamp(
+			(widget.*richOffset)(text, cursor.position()),
+			0,
+			length),
+	});
 }
 
 [[nodiscard]] std::optional<CommittedFieldSelectionRestore>
@@ -1086,6 +1119,7 @@ Widget::Widget(
 			.chosen = [=](InsertSuggestionCommand command) {
 				applyInsertSuggestion(command);
 			},
+			.lists = [=] { return canInsertListAtCaret(); },
 			.media = static_cast<bool>(_requestMedia),
 			.map = static_cast<bool>(_requestMap),
 		});
@@ -8382,32 +8416,11 @@ std::optional<PreparedEditHit> Widget::boundaryHitFromTarget(
 }
 
 bool Widget::enterStructuralSelectionFromField(bool forward, bool page) {
-	const auto committedSelection = [&]() {
-		if (_field->isHidden()
-			|| (_state->activeFieldMode() != State::FieldMode::Rich)) {
-			return std::optional<CommittedFieldSelectionCapture>();
-		}
-		const auto leaf = _state->activeLeafPath();
-		if (!leaf) {
-			return std::optional<CommittedFieldSelectionCapture>();
-		}
-		const auto text = ConvertEditorTagsToRichText(
-			_field->getTextWithAppliedMarkdown());
-		const auto cursor = _field->textCursor();
-		const auto length = int(text.text.size());
-		return std::make_optional(CommittedFieldSelectionCapture{
-			.leaf = *leaf,
-			.text = text,
-			.anchorOffset = std::clamp(
-				richOffsetForFieldOffset(text, cursor.anchor()),
-				0,
-				length),
-			.cursorOffset = std::clamp(
-				richOffsetForFieldOffset(text, cursor.position()),
-				0,
-				length),
-		});
-	}();
+	const auto committedSelection = CaptureCommittedFieldSelection(
+		*_field,
+		*_state,
+		*this,
+		&Widget::richOffsetForFieldOffset);
 	const auto committed = commitInlineFieldForClose();
 	if (committed == ApplyResult::Failed) {
 		return false;
@@ -8611,7 +8624,7 @@ bool Widget::handleInsertSuggestionsKey(QKeyEvent *e) {
 		|| (modifiers != Qt::NoModifier)
 		|| _field->isHidden()
 		|| (_fieldMode != State::FieldMode::Rich)
-		|| !_state->isActiveTopLevelParagraph()
+		|| !_state->isActiveInsertableParagraph()
 		|| !_field->getLastText().isEmpty()) {
 		return false;
 	}
@@ -9424,32 +9437,11 @@ bool Widget::moveListItemDepth(bool deeper) {
 
 bool Widget::removeBoundaryOwner(bool forward) {
 	auto handled = false;
-	const auto committedSelection = [&]() {
-		if (_field->isHidden()
-			|| (_state->activeFieldMode() != State::FieldMode::Rich)) {
-			return std::optional<CommittedFieldSelectionCapture>();
-		}
-		const auto leaf = _state->activeLeafPath();
-		if (!leaf) {
-			return std::optional<CommittedFieldSelectionCapture>();
-		}
-		const auto text = ConvertEditorTagsToRichText(
-			_field->getTextWithAppliedMarkdown());
-		const auto cursor = _field->textCursor();
-		const auto length = int(text.text.size());
-		return std::make_optional(CommittedFieldSelectionCapture{
-			.leaf = *leaf,
-			.text = text,
-			.anchorOffset = std::clamp(
-				richOffsetForFieldOffset(text, cursor.anchor()),
-				0,
-				length),
-			.cursorOffset = std::clamp(
-				richOffsetForFieldOffset(text, cursor.position()),
-				0,
-				length),
-		});
-	}();
+	const auto committedSelection = CaptureCommittedFieldSelection(
+		*_field,
+		*_state,
+		*this,
+		&Widget::richOffsetForFieldOffset);
 	beginArticleRelayoutDeferral();
 	const auto relayoutGuard = gsl::finally([&] {
 		endArticleRelayoutDeferral();
@@ -11241,26 +11233,28 @@ void Widget::removeStructuralSelectionAndReposition(bool forward) {
 	const auto origin = [&]() -> std::optional<BoundarySelectionOrigin> {
 		if (_boundarySelectionOrigin
 			&& _boundarySelectionOrigin->forward == forward) {
-			return _boundarySelectionOrigin;
+			auto result = *_boundarySelectionOrigin;
+			result.leafSelection.leaf = _state->shiftLeafAfterRemovedSelection(
+				_structuralSelection,
+				result.leafSelection.leaf);
+			return result;
 		}
 		return std::nullopt;
 	}();
+	const auto historyIndex = _historyIndex;
 	const auto target = removeCurrentStructuralSelection(forward);
 	if (hasStructuralSelection()) {
 		return;
 	}
-	if (origin) {
-		const auto ordinal = _state->textOrdinalForLeafPath(
-			origin->leafSelection.leaf);
-		if (ordinal >= 0 && ordinal < _state->textNodeCount()) {
-			activateTextOrdinal(
-				ordinal,
-				origin->leafSelection.anchorOffset,
-				origin->leafSelection.cursorOffset);
-			return;
-		}
-	}
-	if (target) {
+	const auto originOrdinal = origin
+		? _state->textOrdinalForLeafPath(origin->leafSelection.leaf)
+		: -1;
+	if (originOrdinal >= 0 && originOrdinal < _state->textNodeCount()) {
+		activateTextOrdinal(
+			originOrdinal,
+			origin->leafSelection.anchorOffset,
+			origin->leafSelection.cursorOffset);
+	} else if (target) {
 		if (forward) {
 			activateTextOrdinal(*target, 0);
 		} else {
@@ -11268,6 +11262,11 @@ void Widget::removeStructuralSelectionAndReposition(bool forward) {
 		}
 	} else {
 		activateInitialNode();
+	}
+	if (_historyIndex != historyIndex
+		&& _historyIndex >= 0
+		&& _historyIndex < int(_history.size())) {
+		_history[_historyIndex].viewState = captureHistoryViewState();
 	}
 }
 

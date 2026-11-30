@@ -26,7 +26,7 @@ constexpr auto AppNameOld = "Telegram Win (Unofficial)"_cs;
 // custom client never touches the session of an installed official Telegram.
 constexpr auto AppName = "PlumeGram Desktop"_cs;
 constexpr auto AppFile = "Telegram"_cs;
-constexpr auto AppVersion = 7003004;
-constexpr auto AppVersionStr = "7.3.4";
-constexpr auto AppBetaVersion = true;
+constexpr auto AppVersion = 7004007;
+constexpr auto AppVersionStr = "7.4.7";
+constexpr auto AppBetaVersion = false;
 constexpr auto AppAlphaVersion = TDESKTOP_ALPHA_VERSION;
